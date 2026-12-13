@@ -1,0 +1,142 @@
+"""Local hook integration. Never execute project code, commands or model calls."""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+
+from .attribution import key, normalized, resolve, scope
+from .contracts import ROOT, _unique_keys
+from .lessons import mine
+from .receipts import EVENTS, SOURCES, add_check, prepare, record, status
+from .release import activation_mode, set_activation_mode, tips
+from .signals import check, correction, stop_tokens
+from .store import transaction
+
+PROJECTS = Path.home() / 'Projects'
+DATA = ROOT / '.agentloop' / 'daily'
+MAX_EVENT = 512 * 1024
+
+
+def remember(db, project, source, session, values) -> bool:
+    trigger, edge, obj, effect = values
+    task = 'feedback-' + sha256(json.dumps([project, source, session, trigger, edge, obj]).encode()).hexdigest()[:32]
+    # A correction is not a graded task. Never infer success, time or token counts.
+    existing = db.execute('SELECT effect FROM corrections WHERE project=? AND task_id=?', (project, task)).fetchone()
+    if existing:
+        if existing[0] != effect:
+            raise ValueError('conflicting correction')
+        return False
+    db.execute('INSERT INTO work(project, task_id, source, trigger, outcome, status, bytes, ms) '
+               'VALUES (?,?,?,?,?,?,0,0)', (project, task, source, trigger, 'not_run', 'user-correction'))
+    db.execute('INSERT INTO corrections VALUES (?,?,?,?,?)', (project, task, edge, obj, effect))
+    mine(db, project)
+    return True
+
+
+def _process(db: sqlite3.Connection, project: str, source: str, event: dict) -> dict | None:
+    name = event['hook_event_name']
+    session = event.get('session_id')
+    if not isinstance(session, str) or not session.strip():
+        raise ValueError('missing session')
+    duplicate = False
+    tokens = None
+    advice = ''
+    if name == 'Stop':
+        tokens = stop_tokens(event, source)
+    elif name == 'UserPromptSubmit':
+        prompt = event.get('prompt')
+        if not isinstance(prompt, str) or len(prompt) > 16000:
+            raise ValueError('invalid prompt')
+        prompt = prompt.strip().lower()
+        values = correction(prompt)
+        if values:
+            duplicate = not remember(db, project, source, session, values)
+        elif not prompt.startswith('correction:'):
+            words = set(re.findall('[a-z0-9]+', prompt))
+            for trigger, in db.execute('SELECT DISTINCT trigger FROM lessons WHERE project=? ORDER BY trigger', (project,)):
+                if set(trigger.split('-')).issubset(words):
+                    advice = tips(db, project, trigger, source, 160)['text']
+                    if advice:
+                        break
+    else:
+        result = check(event, source)
+        if result:
+            duplicate = not add_check(db, project, source, session, event, result)
+    record(db, project, source, name, duplicate=duplicate, size=len(advice.encode()), tokens=tokens)
+    if advice:
+        return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': 'Approved project advice: ' + advice}}
+    return None
+
+
+def handle(event: dict, source: str, projects: Path = PROJECTS, data: Path = DATA) -> dict | None:
+    if not isinstance(event, dict) or source not in SOURCES:
+        return None
+    name = event.get('hook_event_name')
+    if name not in EVENTS or (source == 'codex' and name == 'PostToolUseFailure'):
+        return None
+    target = resolve(event, projects)
+    if not target:
+        return None
+    project = key(target.root)
+    event = normalized(event, target)
+    with transaction(data / (project + '.db'), timeout=0.2) as db:
+        prepare(db)
+        db.execute('SAVEPOINT delivery')
+        try:
+            return _process(db, project, source, event)
+        except Exception as exc:
+            db.execute('ROLLBACK TO delivery')
+            record(db, project, source, name, error='invalid-event' if isinstance(exc, ValueError) else 'processing')
+            return None
+
+
+def main():
+    os.umask(0o077)
+    args = sys.argv[1:]
+    hook = args[:1] == ['hook']
+    try:
+        if hook:
+            raw = sys.stdin.buffer.read(MAX_EVENT + 1)
+            if len(raw) > MAX_EVENT or len(args) != 2:
+                return
+            event = json.loads(raw, object_pairs_hook=_unique_keys)
+        else:
+            if args not in (['ensure'], ['status'], ['doctor'], ['activation'], ['activation', 'auto'], ['activation', 'manual']):
+                raise SystemExit('usage: agentloop ensure | status | doctor | activation [auto|manual]')
+            project = scope(os.getcwd(), PROJECTS)
+            if not project:
+                if args[0] == 'activation':
+                    raise SystemExit('Run inside a project under ~/Projects')
+                return
+            if args == ['activation', 'auto'] and not sys.stdin.isatty():
+                raise SystemExit('Enable auto-apply from an interactive terminal')
+        if DATA.resolve() != DATA or (DATA.exists() and DATA.stat().st_mode & 0o077):
+            raise PermissionError('expected private AgentLoop directory')
+        if not hook and args[0] in ('status', 'doctor'):
+            print(json.dumps(status(DATA / (project + '.db'), project, args[0] == 'doctor')))
+            return
+        if not hook:
+            DATA.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if hook:
+            result = handle(event, args[1])
+            if result:
+                print(json.dumps(result))
+        else:
+            path = DATA / (project + '.db')
+            with transaction(path) as db:
+                if args[0] == 'activation':
+                    if len(args) == 2:
+                        set_activation_mode(db, project, args[1])
+                    print(activation_mode(db, project))
+    except Exception:
+        if not hook:
+            raise SystemExit('AgentLoop: check private directory, database version, permissions and locks') from None
+        # No untrusted input or raw diagnostics in a model-visible hook response.
+        return
+
+
+if __name__ == '__main__':
+    main()

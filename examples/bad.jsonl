@@ -1,0 +1,2 @@
+{"version":1,"project":"shop","source":"review","event_id":"bad1","task_id":"cart","test_outcome":"failed","correction":{"code":"dedupe-customer"},"retries":1}
+{"version":1,"project":"shop","source":"review","event_id":"bad2","task_id":"billing","test_outcome":"failed","correction":{"code":"dedupe-customer"},"retries":0}

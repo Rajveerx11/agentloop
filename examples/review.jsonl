@@ -1,0 +1,2 @@
+{"schema":1,"workspace":"shop","review":"r1","ticket":"checkout","tests":"passed","request":{"code":"test-double-submit","detail":"PRIVATE example"},"retries":0}
+{"schema":1,"workspace":"shop","review":"r2","ticket":"refund","tests":"passed","request":{"code":"test-double-submit"},"retries":1}

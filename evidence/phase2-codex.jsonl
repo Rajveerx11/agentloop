@@ -1,0 +1,2 @@
+{"login": "ok", "requested": "gpt-5.4", "tool": "codex", "version": 1}
+{"arm": "candidate", "choice": null, "created": null, "inputs": null, "model": null, "ms": 4946, "outputs": null, "read": null, "reasoning": null, "sha256": "8b1a0a5dfc594251f6ed84220af926a9b11f8da9be279e209ee30719a40f013d", "status": "unsupported", "task": "shm-name"}

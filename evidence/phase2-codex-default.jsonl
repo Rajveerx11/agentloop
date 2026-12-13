@@ -1,0 +1,5 @@
+{"last_two": true, "login": "ok", "requested": "default", "tool": "codex", "version": 1}
+{"arm": "baseline", "choice": "A", "created": null, "inputs": 15615, "model": "default", "ms": 6772, "outputs": 5, "read": 7424, "reasoning": 0, "sha256": "97a7b27850762163011d07496c03b8780be7abd37ca1080d43841dc9cd35ee64", "status": "ok", "task": "wal-alias"}
+{"arm": "candidate", "choice": "A", "created": null, "inputs": 15633, "model": "default", "ms": 5866, "outputs": 5, "read": 7424, "reasoning": 0, "sha256": "81c22878d3514146bc4d30151570504ec74fdb5516ca58dc16066d5c6cc1cfdf", "status": "ok", "task": "wal-alias"}
+{"arm": "candidate", "choice": "B", "created": null, "inputs": 15636, "model": "default", "ms": 7622, "outputs": 5, "read": 7424, "reasoning": 0, "sha256": "8a35fa37dd577712efa8d20dc14978cd7276afcd0dbb28e78c6759db699ef8e5", "status": "ok", "task": "preflight"}
+{"arm": "baseline", "choice": "B", "created": null, "inputs": 15619, "model": "default", "ms": 7881, "outputs": 5, "read": 7424, "reasoning": 0, "sha256": "49b8e8a48ae4db115dcc39249a3234d5cb192449f9bade918293e602a184d8b7", "status": "ok", "task": "preflight"}

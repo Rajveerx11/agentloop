@@ -1,0 +1,2 @@
+{"v":1,"repo":"shop","run":"build-1","issue":"checkout","ok":false,"fix":"test-double-submit","attempts":2}
+{"v":1,"repo":"shop","run":"build-2","issue":"signup","ok":true,"fix":"test-double-submit","attempts":1}

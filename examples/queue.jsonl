@@ -1,0 +1,1 @@
+{"project":"dispatch","trigger":"queue-overflow","brief":"x=[capacity, items] for a bounded FIFO queue. Enqueue the items in order, respecting capacity. Return final contents.","cases":[[[3,[1,2]],[1,2]],[[2,[1,2,3]],[1,2]]],"corrections":[null,{"domain":"queue","concern":"overflow","edge":"overflow","object":"item","effect":"reject"}]}

@@ -1,0 +1,6 @@
+{"version":1,"project":"agentloop","arm":"baseline","kind":"code-comparison","revision":1,"task_id":"journal_redirect","rule":"guard-local-db","retries":0,"test_outcome":"failed"}
+{"version":1,"project":"agentloop","arm":"candidate","kind":"code-comparison","revision":1,"task_id":"journal_redirect","rule":"guard-local-db","retries":0,"test_outcome":"passed"}
+{"version":1,"project":"agentloop","arm":"baseline","kind":"code-comparison","revision":1,"task_id":"wal_shared_inode","rule":"guard-local-db","retries":0,"test_outcome":"failed"}
+{"version":1,"project":"agentloop","arm":"candidate","kind":"code-comparison","revision":1,"task_id":"wal_shared_inode","rule":"guard-local-db","retries":0,"test_outcome":"passed"}
+{"version":1,"project":"agentloop","arm":"baseline","kind":"code-comparison","revision":1,"task_id":"normal_replay","rule":"guard-local-db","retries":0,"test_outcome":"passed"}
+{"version":1,"project":"agentloop","arm":"candidate","kind":"code-comparison","revision":1,"task_id":"normal_replay","rule":"guard-local-db","retries":0,"test_outcome":"passed"}

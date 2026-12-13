@@ -1,0 +1,8 @@
+{"version":1,"project":"agentloop","source":"unittest","event_id":"db_redirect-baseline","task_id":"db_redirect","correction":{"code":"guard-local-db"},"retries":0,"test_outcome":"failed"}
+{"version":1,"project":"agentloop","source":"unittest","event_id":"db_redirect-candidate","task_id":"db_redirect","correction":{"code":"guard-local-db"},"retries":0,"test_outcome":"passed"}
+{"version":1,"project":"agentloop","source":"unittest","event_id":"db_shared_inode-baseline","task_id":"db_shared_inode","correction":{"code":"guard-local-db"},"retries":0,"test_outcome":"failed"}
+{"version":1,"project":"agentloop","source":"unittest","event_id":"db_shared_inode-candidate","task_id":"db_shared_inode","correction":{"code":"guard-local-db"},"retries":0,"test_outcome":"passed"}
+{"version":1,"project":"agentloop","source":"unittest","event_id":"private_creation-baseline","task_id":"private_creation","correction":{"code":"protect-private-data"},"retries":0,"test_outcome":"failed"}
+{"version":1,"project":"agentloop","source":"unittest","event_id":"private_creation-candidate","task_id":"private_creation","correction":{"code":"protect-private-data"},"retries":0,"test_outcome":"passed"}
+{"version":1,"project":"agentloop","source":"unittest","event_id":"private_error-baseline","task_id":"private_error","correction":{"code":"protect-private-data"},"retries":0,"test_outcome":"failed"}
+{"version":1,"project":"agentloop","source":"unittest","event_id":"private_error-candidate","task_id":"private_error","correction":{"code":"protect-private-data"},"retries":0,"test_outcome":"passed"}
