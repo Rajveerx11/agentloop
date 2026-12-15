@@ -42,15 +42,12 @@ def _key(*parts: str) -> str:
 
 
 def add_check(db: sqlite3.Connection, project: str, source: str, session: str,
-              event: dict, result: Check) -> bool:
-    call = event.get('tool_use_id')
-    if not isinstance(call, str) or not call.strip():
-        raise ValueError('missing tool id')
+              call: str, directory: str, result: Check) -> bool:
     session_key = _key(project, source, session)
     call_id = _key(session_key, call)
-    retry = _key(project, source, session, event['cwd'], result.command)
-    previous = db.execute('SELECT outcome FROM hook_checks WHERE retry_key=? ORDER BY seq DESC LIMIT 1',
-                          (retry,)).fetchone()
+    retry = _key(project, source, session, directory, result.command)
+    previous = db.execute('''SELECT outcome FROM hook_checks WHERE retry_key=?
+        AND outcome IN ('failed','passed') ORDER BY seq DESC LIMIT 1''', (retry,)).fetchone()
     recovered = result.outcome == 'passed' and previous is not None and previous[0] == 'failed'
     added = db.execute('''INSERT INTO hook_checks
         (project,source,call_id,session_key,retry_key,family,outcome,recovery)
@@ -111,14 +108,26 @@ def status(path: Path, project: str, doctor: bool) -> dict:
                   if db else 0 for name in ('work', 'corrections', 'lessons', 'audit')}
         proposals = db.execute('SELECT rule,version FROM lessons WHERE project=?', (project,)).fetchall() if db else []
         harnesses = {source: _summary(db, project, source) for source in SOURCES}
-        report = dict(project=project, database=str(path), initialized=db is not None,
+        report: dict = dict(project=project, database=str(path), initialized=db is not None,
                       activation=activation_mode(db, project) if db else 'manual',
                       counts=counts, proposals=proposals, harnesses=harnesses,
                       historical={s: historical(db, project, s) for s in SOURCES})
         if doctor:
-            report['diagnostics'] = {source: dict(
-                prompt_seen='UserPromptSubmit' in row['events'],
-                unseen_events=[e for e in EVENTS if e not in row['events']
-                               and not (source == 'codex' and e == 'PostToolUseFailure')],
-                client_trust='not verified') for source, row in harnesses.items()}
+            if db and (db.execute('PRAGMA quick_check').fetchall() != [('ok',)]
+                       or db.execute('PRAGMA foreign_key_check').fetchone()):
+                raise ValueError('store check failed')
+            report['diagnostics'] = {}
+            for source, row in harnesses.items():
+                events = row['events']
+                unseen = [e for e in EVENTS if e not in events
+                          and not (source == 'codex' and e == 'PostToolUseFailure')]
+                delivery = 'idle' if not events else 'observed'
+                if events and any(e != 'PostToolUseFailure' for e in unseen):
+                    delivery = 'missing-events'
+                if row['errors']:
+                    delivery = 'hook-errors'
+                feedback = db.execute("SELECT count(*) FROM work WHERE project=? AND source=? AND status='user-correction'",
+                                      (project, source)).fetchone()[0] if db else 0
+                report['diagnostics'][source] = dict(prompt_seen='UserPromptSubmit' in events,
+                    unseen_events=unseen, delivery=delivery, feedback=feedback, client_trust='not verified')
         return report

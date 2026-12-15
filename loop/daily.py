@@ -7,8 +7,8 @@ import re
 import sqlite3
 import sys
 
-from .attribution import key, normalized, resolve, scope
-from .contracts import ROOT, _unique_keys
+from .attribution import TOOLS, key, normalized, resolve, scope
+from .contracts import ImportProblem, ROOT, _unique_keys
 from .lessons import mine
 from .receipts import EVENTS, SOURCES, add_check, prepare, record, status
 from .release import activation_mode, set_activation_mode, tips
@@ -18,6 +18,10 @@ from .store import transaction
 PROJECTS = Path.home() / 'Projects'
 DATA = ROOT / '.agentloop' / 'daily'
 MAX_EVENT = 512 * 1024
+
+
+def _invalid_number(value: str):
+    raise ValueError('invalid JSON number')
 
 
 def remember(db, project, source, session, values) -> bool:
@@ -64,7 +68,11 @@ def _process(db: sqlite3.Connection, project: str, source: str, event: dict) -> 
     else:
         result = check(event, source)
         if result:
-            duplicate = not add_check(db, project, source, session, event, result)
+            call = event.get('tool_use_id')
+            if not isinstance(call, str) or not call.strip():
+                record(db, project, source, name, error='missing-tool-id')
+                return None
+            duplicate = not add_check(db, project, source, session, call, event['cwd'], result)
     record(db, project, source, name, duplicate=duplicate, size=len(advice.encode()), tokens=tokens)
     if advice:
         return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': 'Approved project advice: ' + advice}}
@@ -77,12 +85,22 @@ def handle(event: dict, source: str, projects: Path = PROJECTS, data: Path = DAT
     name = event.get('hook_event_name')
     if name not in EVENTS or (source == 'codex' and name == 'PostToolUseFailure'):
         return None
+    if name.startswith('PostTool'):
+        tool = event.get('tool_name')
+        if tool not in TOOLS[source]:
+            return None
+        args = event.get('tool_input')
+        if source == 'codex' and isinstance(args, str) and args.lstrip().startswith('{'):
+            try:
+                event = dict(event, tool_input=json.loads(args, object_pairs_hook=_unique_keys, parse_constant=_invalid_number))
+            except (ValueError, ImportProblem, RecursionError):
+                return None
     target = resolve(event, projects)
     if not target:
         return None
     project = key(target.root)
     event = normalized(event, target)
-    with transaction(data / (project + '.db'), timeout=0.2) as db:
+    with transaction(data / (project + '.db'), timeout=0.2, current_only=True) as db:
         prepare(db)
         db.execute('SAVEPOINT delivery')
         try:
@@ -102,7 +120,7 @@ def main():
             raw = sys.stdin.buffer.read(MAX_EVENT + 1)
             if len(raw) > MAX_EVENT or len(args) != 2:
                 return
-            event = json.loads(raw, object_pairs_hook=_unique_keys)
+            event = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_keys, parse_constant=_invalid_number)
         else:
             if args not in (['ensure'], ['status'], ['doctor'], ['activation'], ['activation', 'auto'], ['activation', 'manual']):
                 raise SystemExit('usage: agentloop ensure | status | doctor | activation [auto|manual]')
@@ -116,7 +134,12 @@ def main():
         if DATA.resolve() != DATA or (DATA.exists() and DATA.stat().st_mode & 0o077):
             raise PermissionError('expected private AgentLoop directory')
         if not hook and args[0] in ('status', 'doctor'):
-            print(json.dumps(status(DATA / (project + '.db'), project, args[0] == 'doctor')))
+            path = DATA / (project + '.db')
+            if args[0] == 'doctor':
+                from .doctor import diagnose
+                print(json.dumps(diagnose(path, project)))
+            else:
+                print(json.dumps(status(path, project, False)))
             return
         if not hook:
             DATA.mkdir(parents=True, mode=0o700, exist_ok=True)

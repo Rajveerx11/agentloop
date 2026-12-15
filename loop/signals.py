@@ -17,6 +17,8 @@ MISSING = (
 
 
 def correction(prompt: str) -> tuple[str, str, str, str] | None:
+    if len(prompt) > 240 or len(prompt.splitlines()) != 1:
+        return None
     if prompt.startswith('correction:'):
         words = [w for w in prompt[11:].strip().rstrip('.').split() if w not in ('on', 'the', 'a')]
         if len(words) == 4 and words[1] in FIELDS['edge'].split():
@@ -27,19 +29,21 @@ def correction(prompt: str) -> tuple[str, str, str, str] | None:
             if all(v in FIELDS[k].split() for k, v in fields.items()):
                 return fact(fields)
         return None
-    if len(prompt) > 240 or '\n' in prompt:
-        return None
     text = re.sub(r' +', ' ', prompt).rstrip('.!')
+    if text.startswith('you '):
+        text = text.removesuffix(' again').replace('you still ', 'you ', 1)
     if re.fullmatch(r'no, (?:please )?(?:reject the item on queue overflow|on queue overflow,? reject the item)', text):
         return fact(dict(domain='queue', concern='overflow', edge='overflow', object='item', effect='reject'))
-    if re.fullmatch(r'you (?:forgot to handle empty input|missed the empty input case)', text):
+    if re.fullmatch(r"you (?:forgot to handle|missed|did(?: not|n't) handle) (?:the )?empty input(?: case)?", text):
         # The oversight is specific, but the desired return value isn't given.
         return fact(dict(domain='input', concern='empty', edge='empty', object='case', effect='include'))
+    omission = r"(?:missed|forgot(?: to (?:include|add))?|left out|omitted|did(?: not|n't) (?:include|add))"
     for document, missing, domain, concern, obj in MISSING:
         subject = rf'(?:the |this |your )?{document}'
         item = rf'(?:(?:the|an|a) )?{missing}'
-        if (re.fullmatch(rf'you (?:missed|forgot(?: to include)?|left out|omitted) {item} (?:in|from) {subject}', text)
-                or re.fullmatch(rf'{subject} (?:is (?:still )?missing|lacks) {item}', text)):
+        if (re.fullmatch(rf'you {omission} {item} (?:in|from|to) {subject}', text)
+                or re.fullmatch(rf'{subject} (?:is (?:still )?missing|lacks) {item}', text)
+                or re.fullmatch(rf'{item} (?:is|are) (?:still )?missing from {subject}', text)):
             return fact(dict(domain=domain, concern=concern, edge='missing', object=obj, effect='include'))
     return None
 
@@ -73,11 +77,20 @@ class Check(NamedTuple):
 
 
 RUNNERS = {
-    'test': r'(?:python(?:3(?:\.\d+)?)? -m (?:pytest|unittest)|pytest|(?:npm|pnpm|yarn|bun) (?:run )?test|go test|cargo test|make test|(?:npx )?(?:jest|vitest run))',
+    'test': r'(?:python(?:3(?:\.\d+)?)?(?: -[BIS]+)* -m (?:pytest|unittest)|pytest|(?:npm|pnpm|yarn|bun) (?:run )?test|go test|cargo test|make test|(?:npx )?(?:jest|vitest run))',
     'lint': r'(?:(?:npm|pnpm|yarn|bun) (?:run )?lint|ruff check|(?:npx )?eslint|make lint)',
     'typecheck': r'(?:(?:npm|pnpm|yarn|bun) (?:run )?typecheck|(?:npx )?tsc --noEmit|mypy|pyright)',
     'build': r'(?:(?:npm|pnpm|yarn|bun) (?:run )?build|make build|cargo build|go build)',
 }
+
+
+def runner(command: str) -> tuple[str, list[str]] | None:
+    """Share one literal grammar between scope and check classification."""
+    for family, prefix in RUNNERS.items():
+        match = re.fullmatch(prefix + r'((?: +[a-zA-Z0-9_./:=@+-]+)*)', command)
+        if match:
+            return family, match[1].split()
+    return None
 
 
 # Only the client envelope, before the output boundary. Never search stdout for
@@ -91,9 +104,9 @@ CODEX_HEADER = re.compile(
 def _outcome(event: dict, source: str) -> str:
     response = event.get('tool_response')
     failed = event['hook_event_name'] == 'PostToolUseFailure'
-    if event.get('is_interrupt') or event['tool_input'].get('run_in_background'):
+    if event.get('is_interrupt', False) is not False or event['tool_input'].get('run_in_background', False) is not False:
         return 'unknown'
-    if failed and source == 'claude':
+    if failed and source == 'claude' and not isinstance(response, dict):
         return 'failed'  # tool failure, not necessarily a failing assertion
     if source == 'codex' and isinstance(response, str):
         header = CODEX_HEADER.match(response[:256])
@@ -105,8 +118,9 @@ def _outcome(event: dict, source: str) -> str:
         return 'unknown'
     outcomes = set()
     for meta in (response, response.get('metadata', {})):
-        if (not isinstance(meta, dict) or meta.get('interrupted', False) is not False
-                or meta.get('timed_out') or meta.get('backgroundTaskId') or meta.get('session_id') is not None):
+        if (not isinstance(meta, dict) or meta.get('backgroundTaskId') or meta.get('session_id') is not None
+                or any(meta.get(k, False) is not False for k in
+                       ('interrupted', 'timed_out', 'timedOut', 'is_error', 'isError', 'cancelled'))):
             return 'unknown'
         for key in ('exit_code', 'exitCode'):
             if key in meta:
@@ -119,9 +133,11 @@ def _outcome(event: dict, source: str) -> str:
                 return 'unknown'
             outcomes.add(meta['success'])
     if outcomes:
-        if len(outcomes) != 1:
+        if len(outcomes) != 1 or (failed and True in outcomes):
             return 'unknown'
         return 'passed' if True in outcomes else 'failed'
+    if failed and source == 'claude':
+        return 'failed'
     # Claude separates successful foreground Bash results from PostToolUseFailure.
     # Codex PostToolUse alone does NOT imply success.
     if (source == 'claude' and response.get('interrupted') is False
@@ -147,7 +163,7 @@ def check(event: dict, source: str) -> Check | None:
     command = command.strip(' ')
     if {'--help', '-h', '--version', '--collect-only', '--dry-run'}.intersection(command.split()):
         return None
-    for family, runner in RUNNERS.items():
-        if re.fullmatch(runner + r'(?: +[a-zA-Z0-9_./:=@+-]+)*', command):
-            return Check(family, command, _outcome(event, source))
+    parsed = runner(command)
+    if parsed:
+        return Check(parsed[0], command, _outcome(event, source))
     return None

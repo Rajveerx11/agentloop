@@ -24,6 +24,8 @@ class Hooks(ToolCases, unittest.TestCase):
         self.other = self.home / 'Projects/other'
         self.sub.mkdir(parents=True)
         self.other.mkdir()
+        (self.home / '.codex').mkdir()
+        (self.home / '.claude').mkdir()
         self.cli = self.launcher()
 
     def launcher(self):
@@ -51,6 +53,46 @@ class Hooks(ToolCases, unittest.TestCase):
               name='PostToolUse', **data):
         self.send(source, name, tool_name='Bash', tool_use_id='PRIVATE-' + key,
                   tool_input={'command': command}, tool_response=response, **data)
+
+    def test_doctor_distinguishes_trust_config_and_receipts(self):
+        def group(source):
+            return {'hooks': [dict(type='command', command=f'{self.cli[-1]} hook {source}')]}
+        codex = self.home / '.codex/hooks.json'
+        config = self.home / '.codex/config.toml'
+        claude = self.home / '.claude/settings.json'
+        unrelated = dict(hooks=[dict(type='command', command='PRIVATE')])
+        hooks = dict(UserPromptSubmit=[unrelated, group('codex')], Stop=[group('codex')],
+                     PostToolUse=[dict(group('codex'), matcher='Bash')])
+        codex.write_text(json.dumps(dict(hooks=hooks)))
+        claude.write_text(json.dumps(dict(disableAllHooks=True, hooks=dict(Stop=[group('claude')]))))
+        state = f'[hooks.state."{codex}:user_prompt_submit:1:0"]\ntrusted_hash="PRIVATE"\n'
+        config.write_text(state)
+        report = self.status(command='doctor')
+        self.assertTrue(report['installed'])
+        self.assertEqual(report['store'], 'uninitialized')
+        self.assertNotIn('PRIVATE', json.dumps(report))
+        diag = report['diagnostics']['codex']
+        self.assertEqual(diag['pending_trust'], ['PostToolUse', 'Stop'])
+        self.assertEqual(diag['trust_recorded'], ['UserPromptSubmit'])
+        self.assertEqual(diag['unsupported'], ['PostToolUseFailure'])
+        self.assertEqual(diag['delivery'], 'idle')
+        self.assertEqual(diag['matcher_review'], ['PostToolUse'])
+        self.assertTrue(report['diagnostics']['claude']['disabled'])
+        self.assertIn('UserPromptSubmit', report['diagnostics']['claude']['missing'])
+        config.write_text(state + f'[hooks.state."{codex}:stop:0:0"]\nenabled=false\n')
+        self.assertEqual(self.status(command='doctor')['diagnostics']['codex']['disabled_events'], ['Stop'])
+        self.send('codex', prompt='hello')
+        config.write_text('[features]\nhooks=false\n' + state)
+        diag = self.status(command='doctor')['diagnostics']['codex']
+        self.assertTrue(diag['disabled'])
+        self.assertEqual(diag['delivery'], 'missing-events')
+        self.send('codex', prompt=[])
+        codex.write_text('PRIVATE')
+        diag = self.status(command='doctor')['diagnostics']['codex']
+        self.assertEqual(diag['configuration'], 'unreadable')
+        self.assertEqual(diag['delivery'], 'hook-errors')
+        self.assertNotIn('PRIVATE', json.dumps(diag))
+        self.assertFalse(self.status(self.other)['initialized'])
 
     def test_observability_is_not_learning_or_initialization(self):
         report = self.status(command='doctor')
@@ -159,8 +201,11 @@ class Hooks(ToolCases, unittest.TestCase):
         self.assertEqual(self.status()['harnesses']['claude']['last_stop_tokens'], 10)
 
     def test_fail_open_and_concurrent_delivery(self):
-        for raw in (b'invalid PRIVATE', b'[]', b'x' * 1000000):
+        raw_event = json.dumps(dict(cwd=str(self.app), hook_event_name='Stop', session_id='PRIVATE')).encode()
+        for raw in (b'invalid PRIVATE', b'[]', b'x' * 1000000, raw_event[:-1] + b',"usage": NaN}',
+                    raw_event[:-1] + b',"session_id":"two"}', raw_event + b' ' * daily.MAX_EVENT):
             self.assertEqual(self.invoke('hook', 'claude', raw=raw), b'')
+        self.assertFalse(self.status()['initialized'])
         self.send('claude', prompt=['PRIVATE'])
         self.send('claude', prompt='PRIVATE', cwd=self.home)
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -175,6 +220,16 @@ class Hooks(ToolCases, unittest.TestCase):
         finally:
             db.close()
         self.assertNotIn(b'PRIVATE', Path(report['database']).read_bytes())
+
+    def test_concurrent_duplicate_corrections_on_first_event(self):
+        def send(i):
+            self.send('codex', session=str(i % 2), prompt='You missed empty input again.')
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(send, range(8)))
+        report = self.status(command='doctor')
+        self.assertEqual(report['counts'], dict(work=2, corrections=2, lessons=1, audit=1))
+        self.assertEqual(report['harnesses']['codex']['duplicates'], 6)
+        self.assertEqual(report['harnesses']['codex']['tips'], 0)
 
 
 class Classification(unittest.TestCase):

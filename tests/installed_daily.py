@@ -16,6 +16,8 @@ class Installed(test_daily_hooks.Hooks):
         return ['/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--ro-bind', '/usr', '/usr',
                 '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib', '/lib64', '--dev', '/dev',
                 '--ro-bind', projects, projects, '--ro-bind', cli, cli,
+                '--ro-bind', self.home / '.codex', self.home / '.codex',
+                '--ro-bind', self.home / '.claude', self.home / '.claude',
                 '--ro-bind', runtime / 'loop', runtime / 'loop',
                 '--bind', self.data, runtime / '.agentloop/daily', '--', cli]
 

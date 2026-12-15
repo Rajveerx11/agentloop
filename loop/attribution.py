@@ -6,8 +6,8 @@ import re
 import shlex
 from typing import NamedTuple
 
-from .code_mode import Binding, binding, invocation
-from .signals import RUNNERS
+from .code_mode import Binding, binding, invocation, literal_call
+from .signals import runner
 
 
 class Target(NamedTuple):
@@ -39,7 +39,12 @@ def _root(directory: Path, projects: Path) -> Path | None:
     top = projects / directory.relative_to(projects).parts[0]
     if not top.is_dir():
         raise ValueError
-    while directory != top and not (directory / '.git').exists():
+    while directory != top:
+        marker = directory / '.git'
+        if marker.is_symlink():
+            raise ValueError
+        if marker.exists():
+            break
         directory = directory.parent
     return directory
 
@@ -55,15 +60,34 @@ def scope(cwd: str, projects: Path) -> str | None:
 
 
 SHELL = ('Bash', 'exec_command', 'shell_command', 'shell')
-FILES = ('Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob', 'LS',
-         'read_file', 'write_file', 'list_dir', 'grep_files')
-DIAGNOSTIC = re.compile(r'agentloop|(?:^|/)\.(?:claude|codex)(?:/|$)', re.I)
+CLAUDE_FILES = ('Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Glob', 'Grep', 'LS')
+CODEX_FILES = ('Read', 'Write', 'Edit', 'MultiEdit', 'Glob', 'Grep', 'read_file', 'write_file', 'list_dir', 'grep_files')
+TOOLS = {'claude': ('Bash', *CLAUDE_FILES), 'codex': (*SHELL, 'apply_patch', 'exec', *CODEX_FILES)}
+FILES = CLAUDE_FILES + CODEX_FILES
+PATHS = ('file_path', 'path', 'notebook_path', 'absolute_path', 'dir_path')
+DIAGNOSTIC = re.compile(r'\bagentloop(?:\s|$)|(?:^|/)\.(?:claude|codex|agentloop)(?:/|$)', re.I)
+WRAPPED = re.compile(r'''(?:(?:/usr)?/bin/)?(?:bash|sh|zsh) -l?c (?:'([^']+)'|"([^"$`\\]+)")''')
+
+
+def _argv(words: list) -> str:
+    if not words or not all(isinstance(w, str) for w in words):
+        raise ValueError
+    if re.fullmatch(r'(?:(?:/usr)?/bin/)?(?:bash|sh|zsh)', words[0]):
+        if len(words) != 3 or words[1] not in ('-c', '-lc'):
+            raise ValueError
+        return words[2]
+    if not all(re.fullmatch(r'[a-zA-Z0-9_./:=@+-]+', w) for w in words):
+        raise ValueError
+    return ' '.join(words)
 
 
 def _shell(command: str) -> tuple[str | None, str, list[str]]:
     # A tiny literal grammar. shlex only splits quotes, never expands or executes.
     if not isinstance(command, str) or len(command) > 8192 or DIAGNOSTIC.search(command):
         raise ValueError
+    wrapper = WRAPPED.fullmatch(command)
+    if wrapper:
+        command = wrapper[1] or wrapper[2]
     cd = None
     if command.strip().startswith('cd '):
         left, sep, command = command.strip().partition('&&')
@@ -73,12 +97,14 @@ def _shell(command: str) -> tuple[str | None, str, list[str]]:
             raise ValueError
         cd = tokens[1]
     command = command.strip(' ')
-    if re.search(r'[;&|<>`$\\\r\n*?{}()]', command):
+    if re.search(r'[;&|<>`$\\\r\n*?{}()#\[\]]', command):
         raise ValueError
     words = shlex.split(command)
     if not words:
         if cd:
             return cd, '', []
+        raise ValueError
+    if len(words) > 128:
         raise ValueError
     verb, args = words[0], words[1:]
     if verb in ('cd', 'pushd', 'popd', 'ssh', 'eval', 'bash', 'sh', 'zsh', 'env', 'sudo'):
@@ -99,12 +125,18 @@ def _shell(command: str) -> tuple[str | None, str, list[str]]:
         paths = [args[1]]
         if any('/' in arg or arg == '-C' for arg in args[2:]):
             raise ValueError
+    elif parsed := runner(command):
+        operands = parsed[1]
+        # Option values can be patterns or change the effective workdir. Never
+        # promote them to file operands, even when they contain an absolute path.
+        if any(a.partition('=')[0] in ('--rootdir', '--prefix', '--cwd', '-C', '--directory') for a in operands):
+            raise ValueError
+        paths = [a for a in operands if '/' in a or a == '..']
+        if paths and (any('=' in a or a.startswith('-') for a in paths)
+                      or any(a in ('-k', '-m', '--grep', '--match', '--filter') for a in operands)):
+            raise ValueError
     elif any('/' in a or a == '..' for a in words):
-        if not any(re.fullmatch(runner + r'(?: +[a-zA-Z0-9_./:=@+-]+)*', command) for runner in RUNNERS.values()):
-            raise ValueError
-        paths = [a.split('=', 1)[-1] for a in args if '/' in a or a == '..']
-        if any(a in ('-k', '-m', '--grep', '--match', '--prefix', '-C') for a in args[1:]):
-            raise ValueError
+        raise ValueError
     return cd, command, paths
 
 
@@ -137,7 +169,9 @@ def _resolve(event: dict, projects: Path, bound: Binding | None) -> Target | Non
     roots = {root} if root else set()
     workspace = event.get('workspace_cwd')
     other = None
-    if workspace:
+    if workspace is not None:
+        if not isinstance(workspace, str) or not os.path.isabs(workspace):
+            return None
         owner = _path(workspace, projects.parent, projects)
         other = _root(owner, projects)
         if not owner.is_dir() or (other and other != root):
@@ -152,25 +186,32 @@ def _resolve(event: dict, projects: Path, bound: Binding | None) -> Target | Non
         return Target(root, base, 'cwd')
 
     tool, args = event.get('tool_name'), event.get('tool_input')
+    outer = tool == 'exec'
+    named = False
     if tool == 'exec':
+        if isinstance(args, dict) and set(args) not in ({'input'}, {'code'}):
+            return None
         text = args.get('input', args.get('code')) if isinstance(args, dict) else args
         if not isinstance(text, str) or len(text) > 65536 or DIAGNOSTIC.search(text):
             return None
         defined, tail = binding(text.strip())
-        workdir = invocation(tail, defined or bound)
-        if workdir:
-            directory = _path(workdir, base, projects)
-            work = _root(directory, projects)
-            if work and directory.is_dir() and (not root or root == work):
-                return Target(work, directory, 'named-workdir')
-            return None
-        # A rooted outer call is session activity, not evidence of its inner operations.
-        if root and not re.search(r'/home/|/tmp/|~/|\.\./|/Projects/|\b(?:cd|ssh)\s|workdir|\bstore\(', text):
-            return Target(root, base, 'cwd-exec')
-        return None
+        helper = defined or bound
+        cmd = invocation(tail, helper)
+        if helper and cmd:
+            named = True
+            tool, args = 'exec_command', {'cmd': cmd, 'workdir': helper.directory}
+        else:
+            call = literal_call(text.strip())
+            if not call:
+                return None
+            tool, args = call
     if tool == 'apply_patch' and isinstance(args, str):
         args = {'input': args}
     if not isinstance(args, dict):
+        return None
+    if tool not in FILES and any(k in args for k in PATHS):
+        return None
+    if tool not in SHELL and ('cmd' in args or 'command' in args):
         return None
     basis = 'cwd'
     for field in ('workdir', 'cwd'):
@@ -188,7 +229,8 @@ def _resolve(event: dict, projects: Path, bound: Binding | None) -> Target | Non
     if tool in SHELL:
         if 'command' in args and 'cmd' in args:
             return None
-        cd, command, paths = _shell(args.get('command', args.get('cmd')))
+        raw = args.get('command', args.get('cmd'))
+        cd, command, paths = _shell(_argv(raw) if isinstance(raw, list) else raw)
         if cd:
             base = _path(cd, base, projects)
             work = _root(base, projects)
@@ -196,18 +238,27 @@ def _resolve(event: dict, projects: Path, bound: Binding | None) -> Target | Non
                 return None
             roots.add(work)
             basis = 'cd'
+        # Bare relative check operands can name a nested checkout or a link.
+        if parsed := runner(command):
+            for word in parsed[1]:
+                if '/' not in word and not word.startswith('-') and ((base / word).is_symlink() or (base / word).is_dir()):
+                    paths.append(word)
     elif tool in FILES:
-        paths = [args[k] for k in ('file_path', 'path', 'notebook_path', 'absolute_path', 'dir_path') if k in args]
+        paths = [args[k] for k in PATHS if args.get(k) is not None]
         if not paths and tool not in ('Grep', 'Glob', 'LS'):
             return None
     elif tool == 'apply_patch':
+        if 'input' in args and 'patch' in args:
+            return None
         paths = _patch(args.get('input', args.get('patch', '')))
     else:
+        return None
+    if len(paths) > 128:
         return None
     for value in paths:
         path = _path(value, base, projects)
         target = _root(path if path.is_dir() else path.parent, projects)
-        if not target or DIAGNOSTIC.search(str(path)):
+        if not target or {'.codex', '.claude', '.agentloop'}.intersection(path.parts):
             return None
         roots.add(target)
         if not command or basis == 'cwd':
@@ -216,6 +267,9 @@ def _resolve(event: dict, projects: Path, bound: Binding | None) -> Target | Non
             base = path if path.is_dir() else path.parent
     if len(roots) != 1:
         return None
+    if outer:
+        # The outer result is not an exit status for the inner command.
+        return Target(roots.pop(), base, 'named-workdir' if named else 'literal-exec')
     return Target(roots.pop(), base, basis, command)
 
 

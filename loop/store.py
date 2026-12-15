@@ -32,7 +32,7 @@ def _database_path(database: Path, *, create: bool = True) -> Path:
     return target
 
 
-def _initialize(db: sqlite3.Connection, mode: str) -> None:
+def _initialize(db: sqlite3.Connection, mode: str, current_only: bool) -> None:
     app_id = db.execute('PRAGMA application_id').fetchone()[0]
     version = db.execute('PRAGMA user_version').fetchone()[0]
     if app_id == 0 and not version and not db.execute('SELECT 1 FROM sqlite_master').fetchone():
@@ -43,7 +43,7 @@ def _initialize(db: sqlite3.Connection, mode: str) -> None:
             correction TEXT NOT NULL, retries INTEGER NOT NULL, tokens INTEGER,
             PRIMARY KEY (project, source, event_id)
         )''')
-    elif app_id != DATABASE_ID or version not in (0, 1, 2, 3, 4, 5):
+    elif app_id != DATABASE_ID or version not in (0, 1, 2, 3, 4, 5) or (current_only and version != 5):
         raise ImportProblem('expected a supported dedicated AgentLoop database')
     elif not version and mode != 'personal':
         raise ImportProblem('legacy database requires personal mode')
@@ -125,13 +125,14 @@ def inspect_daily(database: Path) -> Iterator[sqlite3.Connection | None]:
 
 
 @contextmanager
-def transaction(database: Path, demo: bool = False, *, timeout: float = 5.0) -> Iterator[sqlite3.Connection]:
+def transaction(database: Path, demo: bool = False, *, timeout: float = 5.0,
+                current_only: bool = False) -> Iterator[sqlite3.Connection]:
     with closing(sqlite3.connect(_database_path(database), timeout=timeout)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute('PRAGMA temp_store=MEMORY')
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('BEGIN IMMEDIATE')
-        _initialize(db, 'demo' if demo else 'personal')
+        _initialize(db, 'demo' if demo else 'personal', current_only)
         yield db
 
 

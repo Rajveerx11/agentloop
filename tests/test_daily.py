@@ -63,3 +63,14 @@ class Daily(unittest.TestCase):
         self.event(self.a,'Maybe reject on overflow?')
         with transaction(next(self.data.glob('*.db'))) as db:
             self.assertEqual(db.execute('select count(*) from corrections').fetchone()[0],0)
+
+    def test_partial_failure_records_only_error_then_retry_succeeds(self):
+        with patch.object(daily, 'mine', side_effect=RuntimeError('PRIVATE')):
+            self.event(self.a, 'The PRD lacks success metrics.')
+        path = next(self.data.glob('*.db'))
+        row = status(path, path.stem, True)
+        self.assertFalse(any(row['counts'].values()))
+        self.assertEqual(row['harnesses']['claude']['last_errors'], {'UserPromptSubmit': 'processing'})
+        self.event(self.a, 'The PRD lacks success metrics.')
+        self.assertEqual(status(path, path.stem, False)['counts']['corrections'], 1)
+        self.assertNotIn(b'PRIVATE', path.read_bytes())

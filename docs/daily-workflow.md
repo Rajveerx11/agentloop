@@ -30,6 +30,8 @@ flowchart TD
 No special prefix is required. The [closed sentence patterns](../loop/signals.py) include:
 
 - `You forgot to handle empty input.` (include the case, not a guessed return value)
+- `You missed empty input again.` / `You didn't handle empty input.` (same fact)
+- `Acceptance criteria are still missing from the PRD.`
 - `The PRD is missing acceptance criteria.` / `You forgot to include success metrics in the PRD.`
 - `You left out the opt-out link in the outreach email.` / `The outreach draft lacks a CTA.`
 - `You omitted the sources from the report.`
@@ -49,11 +51,24 @@ can suppress a prompt entirely. No home prompt gets a tip or a correction from
 the preceding tool, even with the same session ID. Project cwd is not proof of
 user intent; ordinary names in prose are not a reliable workspace indicator.
 
+Codex object inputs may also be JSON-encoded. Shell inputs can use a simple
+argv array or one literal `sh`, `bash` or `zsh` wrapper. For an outer `exec`,
+only a single literal call such as `await tools.exec_command({cmd:"pytest",
+workdir:"/absolute/project"})` (optionally inside `text(...)`) or a narrowly
+recognized helper defined and called in this same event can qualify. These
+count delivery only. Dynamic code, extra statements, conflicting path fields,
+multi-root patches and unsupported tools can leave no receipt. No evaluation
+of JavaScript or shell, no reading project contents and no remembered binding.
+
 ### Checks and usage
 
 Shell hooks classify a small set of direct test, lint, typecheck and build commands such as `pytest`, `python -m unittest`, `npm test`, `npm run lint` and `cargo build`. Retry matching uses the resolved execution directory. A check result describes the **tool**, not task correctness. Claude distinguishes foreground Bash success from `PostToolUseFailure`; a failure can also mean a tool error. Codex needs an explicit result such as an exit code or recognized client envelope, not just `PostToolUse`. Conflicting or incomplete results may be `unknown`. Tool output prose and `Stop` never establish a pass.
 
 The same tool call ID within a harness/session/project counts once for checks. A failed check followed by a pass of that same command in the same session and directory counts as a recovery, not proof of a fix. Delivery order matters. Repeated failures of a check family across sessions are diagnostics only; they never enter learning or evaluation. `last_stop_tokens` is the most recent Stop usage snapshot, **not** a cumulative bill. Only an explicit nonnegative `usage.total_tokens` or complete input/output counters (including both cache buckets for Claude) qualify. Missing or invalid is `null`, measured zero is `0`. Many client versions expose no such field. No transcript fallback or estimates.
+
+Unknown results do not erase a previous failure or establish success. The next
+explicit pass counts once against the last known outcome, in delivery order.
+Missing check IDs produce a scoped `missing-tool-id` error, not a guessed ID.
 
 ## One-time installation
 
@@ -110,6 +125,43 @@ after a normal file operation. A matcher cannot make the client emit an event.
 Codex may expose a normalized shell tool, intercepted patch, outer code-mode
 call, or no supported payload. Neither a schema nor historical data proves delivery.
 
+### Reading doctor safely
+
+2026-12-16: separate installation, configuration, receipt and learning evidence.
+An initialized store, settings entry, trust record or older import cannot prove
+that a running client emitted a particular event.
+
+- `installed` checks the pinned launcher; `client_on_path` is discovery only.
+  `store` distinguishes ready, uninitialized and unavailable (including locks,
+  bad schema, unsafe links and failed SQLite checks). Unknown is not zero. Hooks
+  initialize new stores but never upgrade older schemas. Back up before manual
+  migration. Don't delete a database or its sidecars to clear a diagnostic.
+- `diagnostics` checks only default user hook settings, not project files,
+  login data, managed overrides or session history. `profile_override` flags
+  a possible different client home. `configured` means an exact command match.
+  Check `missing`, `disabled`, `disabled_events`, `duplicate_handlers`,
+  `matcher_review` and `configuration` (including unreadable). Matchers are
+  compared with the documented strings, never executed. Equivalent custom
+  commands or matchers may need manual review.
+- For Codex, `pending_trust` means no saved hash for that exact file, event,
+  group and handler index. `trust_recorded` does **not** validate the hash.
+  In the intended account open `/hooks`, inspect `UserPromptSubmit`,
+  `PostToolUse` and `Stop`, and approve only the expected absolute launcher
+  ending in `agentloop hook codex` if pending or modified. Don't edit trust
+  hashes. Check again in a fresh session. Claude trust is not inferred either.
+- `delivery` is cumulative per project/client: idle, missing-events, observed,
+  hook-errors (including past errors), or unknown. Compare `last_seen` and event
+  deltas. Failure events are not expected on every task. `feedback` counts
+  accepted hook corrections, not proposals, active advice or `historical`
+  evidence. Only independent evaluation and the activation policy permit use.
+
+Local compatibility reference: Codex CLI 0.177.4 `app-server generate-json-schema
+--experimental --out DIR` (matcher groups and HooksListResponse), its command
+input schemas and Claude Code 2.1.346 built-in hook help. Codex `PostToolUse`
+accepts arbitrary tool input/result shapes; it has no `PostToolUseFailure`.
+Claude matches both post events by tool name. Codex Stop need not report usage.
+These contracts don't guarantee client delivery or tool eligibility.
+
 ## Offline recovery
 
 Optional and separate from hooks. Stop clients and make private backups of
@@ -148,8 +200,9 @@ forks, ambiguity, truncation, moved roots, unsupported versions, lines over
 exclude the entire affected source in that project because legacy counters
 cannot identify individual deliveries. The summary is a lower bound.
 
-`cwd-exec` means an outer Codex call in a project session, not proof of any
-inner file operation. `named-workdir` recognizes one narrow literal helper
+Legacy `cwd-exec` means an outer Codex call in a project session, not proof of
+any inner operation. `literal-exec` requires one explicit call instead of a cwd
+fallback. `named-workdir` recognizes one narrow literal helper
 definition and an explicit named invocation, never executing program text.
 Offline only, a paired definition may supply the named binding later in the
 same turn, not after a new store, turn or session. Live hooks never carry it
