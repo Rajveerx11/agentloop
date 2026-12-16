@@ -16,7 +16,7 @@ def digest(*parts: str) -> str:
 def prepare(db: sqlite3.Connection) -> None:
     db.execute('''CREATE TABLE IF NOT EXISTS hook_pending (
         session_key TEXT PRIMARY KEY, directory TEXT NOT NULL, failed INTEGER NOT NULL REFERENCES hook_checks,
-        topic TEXT NOT NULL, task_id TEXT, edit TEXT, started INTEGER NOT NULL) WITHOUT ROWID''')
+        topic TEXT NOT NULL, module_key TEXT NOT NULL, task_id TEXT, edit TEXT, started INTEGER NOT NULL) WITHOUT ROWID''')
     db.execute('CREATE INDEX IF NOT EXISTS hook_started ON hook_pending(started)')
     db.execute('''CREATE TABLE IF NOT EXISTS hook_edits (
         call_id TEXT PRIMARY KEY) WITHOUT ROWID''')
@@ -28,9 +28,19 @@ def prepare(db: sqlite3.Connection) -> None:
 
 # A single named test and matching implementation module, not a broad suite,
 # arbitrary path substring, tool failure, collection or a rewritten test.
-TOPICS = {'empty_input': 'input-empty', 'queue_overflow': 'queue-overflow',
-          'duplicate_records': 'record-duplicates'}
-FOCUSED = re.compile(r'(?:pytest|python(?:3)?(?: -[BIS]+)* -m (?:pytest|unittest)) test_([a-z_]+)(?:\.py)?')
+TOPICS = {'empty_input': ('input-empty', 'empty', 'case', ('include',)),
+          'queue_overflow': ('queue-overflow', 'overflow', 'item', ('reject', 'discard')),
+          'duplicate_records': ('record-duplicates', 'duplicate', 'row', ('keep-first', 'keep-last'))}
+PYTHON = r'python(?:3)?(?: -[BIS]+)* -m '
+PYTEST = re.compile(rf'(?:{PYTHON})?pytest (?:-q )?(?:tests/)?test_(\w+)\.py(?:::test_([a-z_]+))?')
+UNITTEST = re.compile(PYTHON + r'unittest test_(\w+)(?:\.py|\.\w+\.test_([a-z_]+))?')
+
+
+def _supports(db: sqlite3.Connection, project: str, task: str, topic: str) -> bool:
+    row = db.execute('''SELECT trigger,edge,object,effect FROM work JOIN corrections USING(project,task_id)
+                        WHERE project=? AND task_id=? AND status='user-correction' ''', (project, task)).fetchone()
+    expected = TOPICS[topic]
+    return bool(row and row[:3] == expected[:3] and row[3] in expected[3])
 
 
 def _exit(event: dict) -> int | None:
@@ -53,13 +63,15 @@ def advance(db: sqlite3.Connection, project: str, source: str, session: str, dir
     if not check and not edit and name not in ('Stop', 'UserPromptSubmit'):
         return
     db.execute('DELETE FROM hook_pending WHERE started < unixepoch()-900')
-    pending = db.execute('''SELECT failed,topic,task_id,edit FROM hook_pending
+    pending = db.execute('''SELECT failed,topic,task_id,edit,module_key FROM hook_pending
         WHERE session_key=? AND directory=? AND started<=unixepoch()''', (scope, location)).fetchone()
     if check:
-        match = FOCUSED.fullmatch(check.command)
-        if seq and check.outcome == 'failed' and _exit(event) == 1 and match and match[1] in TOPICS:
-            db.execute('''INSERT OR REPLACE INTO hook_pending VALUES (?,?,?,?,NULL,NULL,unixepoch())''',
-                       (scope, location, seq, match[1]))
+        match = PYTEST.fullmatch(check.command) or UNITTEST.fullmatch(check.command)
+        topic = (match[2] or match[1]) if match else None
+        if (seq and check.outcome == 'failed' and _exit(event) == 1 and match and topic in TOPICS
+                and not match[1].startswith('test_')):
+            db.execute('''INSERT OR REPLACE INTO hook_pending VALUES (?,?,?,?,?,NULL,NULL,unixepoch())''',
+                       (scope, location, seq, topic, digest(scope, match[1] + '.py')))
             return
         if seq and pending and pending[3] and check.outcome == 'passed' and _exit(event) == 0:
             db.execute('''INSERT INTO hook_links
@@ -67,8 +79,7 @@ def advance(db: sqlite3.Connection, project: str, source: str, session: str, dir
                 WHERE f.seq=? AND p.seq=? AND p.recovery=1''',
                        (project, pending[2], pending[3], pending[0], seq))
     elif name == 'UserPromptSubmit' and pending and task and not pending[2]:
-        if db.execute("SELECT 1 FROM work WHERE project=? AND task_id=? AND trigger=? AND status='user-correction'",
-                      (project, task, TOPICS[pending[1]])).fetchone():
+        if _supports(db, project, task, pending[1]):
             db.execute('UPDATE hook_pending SET task_id=? WHERE session_key=?', (task, scope))
             return
     elif edit and name.startswith('PostTool'):
@@ -80,7 +91,7 @@ def advance(db: sqlite3.Connection, project: str, source: str, session: str, dir
             paths = [args[k] for k in PATHS if isinstance(args, dict) and k in args]
             response = event.get('tool_response')
             if (fresh and pending and pending[2] and not pending[3] and len(paths) == 1
-                    and Path(paths[0]).name == pending[1] + '.py' and isinstance(response, dict)
+                    and digest(scope, Path(paths[0]).name) == pending[4] and isinstance(response, dict)
                     and response.get('success') is True and _outcome(event, source) == 'passed'):
                 db.execute('UPDATE hook_pending SET edit=? WHERE session_key=?', (identity, scope))
                 return

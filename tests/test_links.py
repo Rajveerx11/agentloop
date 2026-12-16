@@ -60,6 +60,20 @@ class Links(Project):
             self.assertEqual(db.execute('SELECT count(*) FROM evaluations').fetchone()[0], 0)
         self.assertNotIn(b'PRIVATE', self.path.read_bytes())
 
+    def test_named_test_selector_must_match_module_and_full_operands(self):
+        for session, command, filename, prompt, expected in (
+                ('a', 'pytest -q tests/test_billing.py::test_empty_input', 'billing.py', 'You missed empty input.', 1),
+                ('b', 'python -m unittest test_csv.Parser.test_empty_input', 'csv.py', 'You missed empty input.', 2),
+                ('c', 'pytest test_billing.py::test_empty_input', 'other.py', 'You missed empty input.', 2),
+                ('d', 'pytest test_empty_input.py', 'empty_input.py', 'Correction: input empty reject item.', 2)):
+            self.check('f', 1, command, session=session)
+            self.event(prompt=prompt, session=session)
+            self.edit(filename, session=session)
+            self.check('p', 0, command, session=session)
+            self.assertEqual(self.report()['harnesses']['codex']['corroborated'], expected)
+        self.assertNotIn(b'billing', self.path.read_bytes())
+        self.assertNotIn(b'csv.py', self.path.read_bytes())
+
     def test_incomplete_unrelated_and_ambiguous_sequences(self):
         for case in ('retry', 'no-edit', 'no-correction', 'unrelated', 'failed-edit', 'wrong-file', 'other-source',
                      'other-project', 'other-dir', 'other-session', 'unknown', 'other-test', 'stop', 'expired',
