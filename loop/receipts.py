@@ -24,6 +24,9 @@ def prepare(db: sqlite3.Connection) -> None:
         session_key TEXT NOT NULL, retry_key TEXT NOT NULL, family TEXT NOT NULL,
         outcome TEXT NOT NULL, recovery INTEGER NOT NULL, UNIQUE(project,source,call_id))''')
     db.execute('CREATE INDEX IF NOT EXISTS hook_retry ON hook_checks(retry_key,seq)')
+    db.execute('''CREATE TABLE IF NOT EXISTS hook_detector (
+        project TEXT, source TEXT, category TEXT, n INTEGER NOT NULL,
+        PRIMARY KEY(project,source,category)) WITHOUT ROWID''')
 
 
 def record(db: sqlite3.Connection, project: str, source: str, name: str, *,
@@ -59,10 +62,13 @@ def add_check(db: sqlite3.Connection, project: str, source: str, session: str,
 def _summary(db: sqlite3.Connection | None, project: str, source: str) -> dict:
     checks = dict(passed=0, failed=0, unknown=0, recoveries=0)
     row: dict = dict(events={}, last_seen=None, errors=0, last_errors={}, duplicates=0,
+               detector=dict(ordinary=0, abstained=0, accepted=0),
                tips=0, tip_bytes=0, last_stop_tokens=None, checks=checks, recurring_failures=[])
     if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hook_receipts'").fetchone():
         return row
     scope = (project, source)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_detector'").fetchone():
+        row['detector'].update(db.execute('SELECT category,n FROM hook_detector WHERE project=? AND source=?', scope))
     for name, n, seen, errors, error, dup, tips, size, tokens in db.execute('''
             SELECT event,deliveries,seen,errors,last_error,duplicates,tips,tip_bytes,stop_tokens
             FROM hook_receipts WHERE project=? AND source=? ORDER BY seen''', scope):

@@ -9,6 +9,7 @@ import sys
 
 from .attribution import TOOLS, key, normalized, resolve, scope
 from .contracts import ImportProblem, ROOT, _unique_keys
+from .feedback import classify
 from .lessons import mine
 from .receipts import EVENTS, SOURCES, add_check, prepare, record, status
 from .release import activation_mode, set_activation_mode, tips
@@ -55,9 +56,11 @@ def _process(db: sqlite3.Connection, project: str, source: str, event: dict) -> 
         if not isinstance(prompt, str) or len(prompt) > 16000:
             raise ValueError('invalid prompt')
         prompt = prompt.strip().lower()
-        values = correction(prompt)
-        if values:
-            duplicate = not remember(db, project, source, session, values)
+        decision = classify(prompt)
+        db.execute('''INSERT INTO hook_detector VALUES (?,?,?,1)
+            ON CONFLICT(project,source,category) DO UPDATE SET n=n+1''', (project, source, decision.category))
+        if decision.values:
+            duplicate = not remember(db, project, source, session, decision.values)
         elif not prompt.startswith('correction:'):
             words = set(re.findall('[a-z0-9]+', prompt))
             for trigger, in db.execute('SELECT DISTINCT trigger FROM lessons WHERE project=? ORDER BY trigger', (project,)):

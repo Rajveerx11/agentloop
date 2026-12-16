@@ -2,50 +2,7 @@
 import re
 from typing import NamedTuple
 
-from .learning import FIELDS, fact
-
-
-# Whole corrective statements only. Requests, questions, quotations and added
-# clauses are deliberately not evidence. Synonyms converge on the same fact.
-MISSING = (
-    (r'prd', r'acceptance criteria', 'prd', 'acceptance', 'criteria'),
-    (r'prd', r'success metrics', 'prd', 'success', 'metrics'),
-    (r'outreach (?:email|message|draft)', r'(?:opt[- ]out|unsubscribe) link', 'outreach', 'email', 'opt-out-link'),
-    (r'outreach (?:email|message|draft)', r'(?:call to action|cta)', 'outreach', 'cta', 'cta'),
-    (r'report', r'(?:sources|citations)', 'report', 'sources', 'citations'),
-)
-
-
-def correction(prompt: str) -> tuple[str, str, str, str] | None:
-    if len(prompt) > 240 or len(prompt.splitlines()) != 1:
-        return None
-    if prompt.startswith('correction:'):
-        words = [w for w in prompt[11:].strip().rstrip('.').split() if w not in ('on', 'the', 'a')]
-        if len(words) == 4 and words[1] in FIELDS['edge'].split():
-            words.insert(2, words[1])
-        if len(words) == 5:
-            domain, concern, edge, effect, obj = words
-            fields = dict(domain=domain, concern=concern, edge=edge, object=obj, effect=effect)
-            if all(v in FIELDS[k].split() for k, v in fields.items()):
-                return fact(fields)
-        return None
-    text = re.sub(r' +', ' ', prompt).rstrip('.!')
-    if text.startswith('you '):
-        text = text.removesuffix(' again').replace('you still ', 'you ', 1)
-    if re.fullmatch(r'no, (?:please )?(?:reject the item on queue overflow|on queue overflow,? reject the item)', text):
-        return fact(dict(domain='queue', concern='overflow', edge='overflow', object='item', effect='reject'))
-    if re.fullmatch(r"you (?:forgot to handle|missed|did(?: not|n't) handle) (?:the )?empty input(?: case)?", text):
-        # The oversight is specific, but the desired return value isn't given.
-        return fact(dict(domain='input', concern='empty', edge='empty', object='case', effect='include'))
-    omission = r"(?:missed|forgot(?: to (?:include|add))?|left out|omitted|did(?: not|n't) (?:include|add))"
-    for document, missing, domain, concern, obj in MISSING:
-        subject = rf'(?:the |this |your )?{document}'
-        item = rf'(?:(?:the|an|a) )?{missing}'
-        if (re.fullmatch(rf'you {omission} {item} (?:in|from|to) {subject}', text)
-                or re.fullmatch(rf'{subject} (?:is (?:still )?missing|lacks) {item}', text)
-                or re.fullmatch(rf'{item} (?:is|are) (?:still )?missing from {subject}', text)):
-            return fact(dict(domain=domain, concern=concern, edge='missing', object=obj, effect='include'))
-    return None
+from .feedback import correction as correction
 
 
 def _valid(n: object) -> bool:

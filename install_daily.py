@@ -17,7 +17,7 @@ def install(home: Path):
     (target / '.agentloop/daily').mkdir(parents=True)
     for name in ['agentloop.py', 'loop/__init__.py', 'loop/contracts.py', 'loop/store.py',
                  'loop/learning.py', 'loop/subjects.py', 'loop/lessons.py', 'loop/release.py',
-                 'loop/evaluation.py', 'loop/experiment.py', 'loop/signals.py', 'loop/receipts.py',
+                 'loop/evaluation.py', 'loop/experiment.py', 'loop/signals.py', 'loop/receipts.py', 'loop/feedback.py',
                  'loop/attribution.py', 'loop/code_mode.py', 'loop/history.py', 'loop/recovery.py', 'loop/doctor.py']:
         shutil.copyfile(root / name, target / name)
     shutil.copyfile(root / 'loop/daily.py', target / 'loop/daily.py')
