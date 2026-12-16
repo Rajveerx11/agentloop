@@ -1,9 +1,9 @@
 """Optional daily-only diagnostics, separate from learning and release evidence."""
-from hashlib import sha256
-import json
+
 from pathlib import Path
 import sqlite3
 
+from .links import digest as _key, prepare as prepare_links
 from .release import activation_mode
 from .signals import Check
 from .store import inspect_daily
@@ -24,6 +24,7 @@ def prepare(db: sqlite3.Connection) -> None:
         session_key TEXT NOT NULL, retry_key TEXT NOT NULL, family TEXT NOT NULL,
         outcome TEXT NOT NULL, recovery INTEGER NOT NULL, UNIQUE(project,source,call_id))''')
     db.execute('CREATE INDEX IF NOT EXISTS hook_retry ON hook_checks(retry_key,seq)')
+    prepare_links(db)
     db.execute('''CREATE TABLE IF NOT EXISTS hook_detector (
         project TEXT, source TEXT, category TEXT, n INTEGER NOT NULL,
         PRIMARY KEY(project,source,category)) WITHOUT ROWID''')
@@ -40,12 +41,8 @@ def record(db: sqlite3.Connection, project: str, source: str, name: str, *,
         (project, source, name, error is not None, error, duplicate, size > 0, size, tokens))
 
 
-def _key(*parts: str) -> str:
-    return sha256(json.dumps(parts).encode()).hexdigest()
-
-
 def add_check(db: sqlite3.Connection, project: str, source: str, session: str,
-              call: str, directory: str, result: Check) -> bool:
+              call: str, directory: str, result: Check) -> int | None:
     session_key = _key(project, source, session)
     call_id = _key(session_key, call)
     retry = _key(project, source, session, directory, result.command)
@@ -56,17 +53,20 @@ def add_check(db: sqlite3.Connection, project: str, source: str, session: str,
         (project,source,call_id,session_key,retry_key,family,outcome,recovery)
         VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(project,source,call_id) DO NOTHING''',
         (project, source, call_id, session_key, retry, result.family, result.outcome, recovered))
-    return bool(added.rowcount)
+    return added.lastrowid if added.rowcount else None
 
 
 def _summary(db: sqlite3.Connection | None, project: str, source: str) -> dict:
     checks = dict(passed=0, failed=0, unknown=0, recoveries=0)
     row: dict = dict(events={}, last_seen=None, errors=0, last_errors={}, duplicates=0,
-               detector=dict(ordinary=0, abstained=0, accepted=0),
+               detector=dict(ordinary=0, abstained=0, accepted=0), corroborated=0,
                tips=0, tip_bytes=0, last_stop_tokens=None, checks=checks, recurring_failures=[])
     if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hook_receipts'").fetchone():
         return row
     scope = (project, source)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_links'").fetchone():
+        row['corroborated'] = db.execute('''SELECT count(*) FROM hook_links JOIN work USING(project,task_id)
+            WHERE project=? AND source=?''', scope).fetchone()[0]
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_detector'").fetchone():
         row['detector'].update(db.execute('SELECT category,n FROM hook_detector WHERE project=? AND source=?', scope))
     for name, n, seen, errors, error, dup, tips, size, tokens in db.execute('''

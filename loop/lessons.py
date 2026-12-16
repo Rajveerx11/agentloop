@@ -70,11 +70,18 @@ def show(db: sqlite3.Connection, key: Key) -> dict:
         JOIN work USING(project,task_id) WHERE project=? AND trigger=? AND rule IS NULL
         ORDER BY edge,object,effect,task_id''', (key.project, tip.trigger))
     evidence = []
+    links = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_links'").fetchone():
+        links = {task: dict(failed=failed, passed=passed) for task, failed, passed in db.execute('''
+            SELECT task_id,failed,passed FROM hook_links JOIN work USING(project,task_id)
+            WHERE project=? AND trigger=?''', (key.project, tip.trigger))}
     effects = {(edge, obj): effect for edge, obj, effect, _ in snapshot}
     supported = True
     for row in rows:
         if row[:4] in frozen:
             evidence.append(dict(row))
+            if row[3] in links:
+                evidence[-1]['recheck'] = links[row[3]]
         if effects.get(row[:2], row[2]) != row[2]:
             supported = False
     return dict(**tip._asdict(), supported=supported and len(evidence) == len(frozen), evidence=evidence)

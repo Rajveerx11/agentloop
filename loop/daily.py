@@ -1,5 +1,5 @@
 """Local hook integration. Never execute project code, commands or model calls."""
-from hashlib import sha256
+
 import json
 import os
 from pathlib import Path
@@ -11,6 +11,7 @@ from .attribution import TOOLS, key, normalized, resolve, scope
 from .contracts import ImportProblem, ROOT, _unique_keys
 from .feedback import classify
 from .lessons import mine
+from .links import advance, digest
 from .receipts import EVENTS, SOURCES, add_check, prepare, record, status
 from .release import activation_mode, set_activation_mode, tips
 from .signals import check, correction, stop_tokens
@@ -25,23 +26,23 @@ def _invalid_number(value: str):
     raise ValueError('invalid JSON number')
 
 
-def remember(db, project, source, session, values) -> bool:
+def remember(db, project, source, session, values) -> str | None:
     trigger, edge, obj, effect = values
-    task = 'feedback-' + sha256(json.dumps([project, source, session, trigger, edge, obj]).encode()).hexdigest()[:32]
+    task = 'feedback-' + digest(project, source, session, trigger, edge, obj)[:32]
     # A correction is not a graded task. Never infer success, time or token counts.
     existing = db.execute('SELECT effect FROM corrections WHERE project=? AND task_id=?', (project, task)).fetchone()
     if existing:
         if existing[0] != effect:
             raise ValueError('conflicting correction')
-        return False
+        return None
     db.execute('INSERT INTO work(project, task_id, source, trigger, outcome, status, bytes, ms) '
                'VALUES (?,?,?,?,?,?,0,0)', (project, task, source, trigger, 'not_run', 'user-correction'))
     db.execute('INSERT INTO corrections VALUES (?,?,?,?,?)', (project, task, edge, obj, effect))
     mine(db, project)
-    return True
+    return task
 
 
-def _process(db: sqlite3.Connection, project: str, source: str, event: dict) -> dict | None:
+def _process(db: sqlite3.Connection, project: str, source: str, event: dict, directory: Path) -> dict | None:
     name = event['hook_event_name']
     session = event.get('session_id')
     if not isinstance(session, str) or not session.strip():
@@ -49,6 +50,7 @@ def _process(db: sqlite3.Connection, project: str, source: str, event: dict) -> 
     duplicate = False
     tokens = None
     advice = ''
+    task = result = seq = None
     if name == 'Stop':
         tokens = stop_tokens(event, source)
     elif name == 'UserPromptSubmit':
@@ -60,7 +62,8 @@ def _process(db: sqlite3.Connection, project: str, source: str, event: dict) -> 
         db.execute('''INSERT INTO hook_detector VALUES (?,?,?,1)
             ON CONFLICT(project,source,category) DO UPDATE SET n=n+1''', (project, source, decision.category))
         if decision.values:
-            duplicate = not remember(db, project, source, session, decision.values)
+            task = remember(db, project, source, session, decision.values)
+            duplicate = task is None
         elif not prompt.startswith('correction:'):
             words = set(re.findall('[a-z0-9]+', prompt))
             for trigger, in db.execute('SELECT DISTINCT trigger FROM lessons WHERE project=? ORDER BY trigger', (project,)):
@@ -73,9 +76,13 @@ def _process(db: sqlite3.Connection, project: str, source: str, event: dict) -> 
         if result:
             call = event.get('tool_use_id')
             if not isinstance(call, str) or not call.strip():
+                advance(db, project, source, session, directory, event, check=result)
                 record(db, project, source, name, error='missing-tool-id')
                 return None
-            duplicate = not add_check(db, project, source, session, call, event['cwd'], result)
+            seq = add_check(db, project, source, session, call, event['cwd'], result)
+            duplicate = seq is None
+    if not duplicate:
+        advance(db, project, source, session, directory, event, task=task, check=result, seq=seq)
     record(db, project, source, name, duplicate=duplicate, size=len(advice.encode()), tokens=tokens)
     if advice:
         return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': 'Approved project advice: ' + advice}}
@@ -107,7 +114,7 @@ def handle(event: dict, source: str, projects: Path = PROJECTS, data: Path = DAT
         prepare(db)
         db.execute('SAVEPOINT delivery')
         try:
-            return _process(db, project, source, event)
+            return _process(db, project, source, event, target.directory)
         except Exception as exc:
             db.execute('ROLLBACK TO delivery')
             record(db, project, source, name, error='invalid-event' if isinstance(exc, ValueError) else 'processing')
