@@ -5,6 +5,10 @@ from typing import NamedTuple
 from .feedback import correction as correction
 
 
+def matches(trigger: str, words: set[str]) -> bool:
+    return set(trigger.split('-')).issubset(words)
+
+
 def _valid(n: object) -> bool:
     return type(n) is int and 0 <= n < 2**63
 

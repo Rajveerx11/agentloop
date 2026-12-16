@@ -4,6 +4,7 @@ from pathlib import Path
 import sqlite3
 
 from .links import digest as _key, prepare as prepare_links
+from . import provisional
 from .release import activation_mode
 from .signals import Check
 from .store import inspect_daily
@@ -25,6 +26,7 @@ def prepare(db: sqlite3.Connection) -> None:
         outcome TEXT NOT NULL, recovery INTEGER NOT NULL, UNIQUE(project,source,call_id))''')
     db.execute('CREATE INDEX IF NOT EXISTS hook_retry ON hook_checks(retry_key,seq)')
     prepare_links(db)
+    provisional.prepare(db)
     db.execute('''CREATE TABLE IF NOT EXISTS hook_detector (
         project TEXT, source TEXT, category TEXT, n INTEGER NOT NULL,
         PRIMARY KEY(project,source,category)) WITHOUT ROWID''')
@@ -116,7 +118,7 @@ def status(path: Path, project: str, doctor: bool) -> dict:
         harnesses = {source: _summary(db, project, source) for source in SOURCES}
         report: dict = dict(project=project, database=str(path), initialized=db is not None,
                       activation=activation_mode(db, project) if db else 'manual',
-                      counts=counts, proposals=proposals, harnesses=harnesses,
+                      counts=counts, proposals=proposals, harnesses=harnesses, offline=provisional.results(db, project),
                       historical={s: historical(db, project, s) for s in SOURCES})
         if doctor:
             if db and (db.execute('PRAGMA quick_check').fetchall() != [('ok',)]

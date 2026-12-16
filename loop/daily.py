@@ -12,9 +12,10 @@ from .contracts import ImportProblem, ROOT, _unique_keys
 from .feedback import Fact, classify
 from .lessons import mine
 from .links import advance, digest
+from .provisional import BUDGET, drain_one, enqueue
 from .receipts import EVENTS, SOURCES, add_check, prepare, record, status
 from .release import activation_mode, set_activation_mode, tips
-from .signals import check, correction, stop_tokens
+from .signals import check, correction, matches, stop_tokens
 from .store import transaction
 
 PROJECTS = Path.home() / 'Projects'
@@ -49,7 +50,8 @@ def remember(db: sqlite3.Connection, project: str, source: str, session: str, va
     db.execute('INSERT INTO work(project, task_id, source, trigger, outcome, status, bytes, ms) '
                'VALUES (?,?,?,?,?,?,0,0)', (project, task, source, trigger, 'not_run', state))
     db.execute('INSERT INTO corrections VALUES (?,?,?,?,?)', (project, task, edge, obj, effect))
-    mine(db, project, only_trigger=trigger)
+    proposals = mine(db, project, only_trigger=trigger)
+    enqueue(db, project, trigger, proposals)
     return task
 
 
@@ -78,8 +80,8 @@ def _process(db: sqlite3.Connection, project: str, source: str, event: dict, dir
         elif not prompt.startswith('correction:'):
             words = set(re.findall('[a-z0-9]+', prompt))
             for trigger, in db.execute('SELECT DISTINCT trigger FROM lessons WHERE project=? ORDER BY trigger', (project,)):
-                if set(trigger.split('-')).issubset(words):
-                    advice = tips(db, project, trigger, source, 160)['text']
+                if matches(trigger, words):
+                    advice = tips(db, project, trigger, source, BUDGET)['text']
                     if advice:
                         break
     else:
@@ -95,6 +97,7 @@ def _process(db: sqlite3.Connection, project: str, source: str, event: dict, dir
     if not duplicate:
         advance(db, project, source, session, directory, event, task=task, check=result, seq=seq)
     record(db, project, source, name, duplicate=duplicate, size=len(advice.encode()), tokens=tokens)
+    drain_one(db, project)
     if advice:
         return {'hookSpecificOutput': {'hookEventName': name, 'additionalContext': 'Approved project advice: ' + advice}}
     return None
