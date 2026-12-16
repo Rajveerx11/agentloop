@@ -27,7 +27,7 @@ flowchart TD
 
 ### Recognition limits
 
-No special prefix is required. The [closed sentence patterns](../loop/signals.py) include:
+No special prefix is required. The [bounded English grammar](../loop/feedback.py) recognizes omissions and explicit constraints, including:
 
 - `You forgot to handle empty input.` (include the case, not a guessed return value)
 - `You missed empty input again.` / `You didn't handle empty input.` (same fact)
@@ -35,8 +35,26 @@ No special prefix is required. The [closed sentence patterns](../loop/signals.py
 - `The PRD is missing acceptance criteria.` / `You forgot to include success metrics in the PRD.`
 - `You left out the opt-out link in the outreach email.` / `The outreach draft lacks a CTA.`
 - `You omitted the sources from the report.`
+- `Every PRD must specify success metrics.` / `The report must not contain sources.`
+- `When the queue is full, we must reject incoming items.`
+- `For duplicate records, always keep the first row.`
 
-`Maybe add sources?`, praise, ordinary requests, quoted examples, unsupported wording, silence and successful checks are not corrections. This intentionally misses many paraphrases. The original `Correction: ranking ties top-tie keep-last winner.` syntax also works. See the [allowed vocabulary](../loop/learning.py). A session per harness approximates a distinct task, not proof of independence. Review the evidence. Triggers like `prd-acceptance` require both words in the new prompt. At most 160 bytes of advice plus a fixed prefix are returned. Repeated injections can cost tokens; no savings are promised.
+`Maybe add sources?`, praise, ordinary requests, quoted examples, unsupported wording, silence and successful checks are not corrections. Only one short statement (up to 240 characters) can qualify. The original `Correction: ranking ties top-tie keep-last winner.` syntax also works. See the [allowed vocabulary](../loop/learning.py). A session per harness approximates a distinct task, not proof of independence. Review the evidence. Triggers like `prd-acceptance` require both words in the new prompt. At most 160 bytes of advice plus a fixed prefix are returned. Repeated injections can cost tokens; no savings are promised.
+
+`status` and `doctor` show per-harness `detector` counts for successful prompt
+processing since this upgrade. `ordinary` means no recognized cue; `abstained`
+means a cue without a supported fact or an overlong statement. Neither measures
+false negatives. `accepted` includes repeats; compare `duplicates`, `errors`,
+`last_errors` and `diagnostics` before interpreting an empty proposal list.
+No new prompts means no new detector data. Conflicting facts veto the affected
+assertion, including when the reversal occurred within the original session.
+
+Each newly mined daily candidate queues a local fixture check. `offline` lists
+provisional results by rule and version. `passed` is **not** eligibility or an
+agent run; `unsupported` means no suitable fixture or outside budget. `failed`
+means an expectation did not hold; `error` means three runner failures. Pending
+work retries on subsequent valid deliveries, not on status reads. See the
+[Phase 4 report](../PHASE4_REPORT.md) for coverage and reproduction.
 
 ### Launch directory versus tool target
 
@@ -69,6 +87,13 @@ The same tool call ID within a harness/session/project counts once for checks. A
 Unknown results do not erase a previous failure or establish success. The next
 explicit pass counts once against the last known outcome, in delivery order.
 Missing check IDs produce a scoped `missing-tool-id` error, not a guessed ID.
+
+`corroborated` is narrower than `recoveries`: a focused Python check with exit 1,
+a fresh matching correction, an explicitly successful matching source edit,
+then the same check with exit 0 within 15 minutes. For example, a focused
+`pytest tests/test_parser.py::test_empty_input` can match an edit to `parser.py`
+in the execution directory. `show` includes recheck sequence IDs when available.
+This link does not identify cause, supply another vote or grade the user correction.
 
 ## One-time installation
 
@@ -210,6 +235,6 @@ over. No inner status is inferred. Treat local history as unauthenticated.
 
 ## Privacy, recovery and removal
 
-Live hooks use only the supplied event in memory. They store aggregate receipts, closed facts and one row per recognized check with scoped digests for retry/session/call matching. No raw prompt, transcript, command, output or session ID is saved. Digests are not encryption. Protect these local plaintext files. Never supply credentials as feedback. No test result is implied by a correction (`not_run`, no tokens, zero execution time). The CLI still sees your prompt and returned advice. Input over 512 KiB, invalid JSON, unsupported scope or a database unavailable after a short lock wait can leave **no receipt**. Hooks return no context on errors and do not block work.
+Live hooks use only the supplied event in memory. They store aggregate receipts, closed facts, provisional counts and one row per recognized check with scoped digests for retry/session/call matching. Edit call digests, pending topic, hashed directory/module, timestamp and recheck links support corroboration. No raw prompt, transcript, command, output or session ID is saved. Digests are not encryption. Protect these local plaintext files. Never supply credentials as feedback. No test result is implied by a correction (`not_run`, no tokens, zero execution time). The CLI still sees your prompt and returned advice. Input over 512 KiB, invalid JSON, unsupported scope or a database unavailable after a short lock wait can leave **no receipt**. Hooks return no context on errors and do not block work.
 
 To pause, remove only AgentLoop's hook entries and the optional global fallback line; restart your clients. Keep your databases. To upgrade, stop sessions, back up the private installation including databases and hook settings, inspect changes, move the old installation and launcher aside, run the installer from the trusted revision and restore a **copy** of the saved `.agentloop/daily` directory. Check permissions and status before re-enabling. Older v5 code ignores the new diagnostic tables but may not understand newer correction vocabulary. Keep the newer data; do not replace it with a stale backup. Do not use a demo database for personal work.

@@ -2,6 +2,11 @@
 
 ## Daily hook boundary · 2026-12-14
 
+2026-12-16: [Phase 4](../PHASE4_REPORT.md) adds closed-fact parsing in
+`loop.feedback`, narrow check provenance in `loop.links` and provisional fixture
+evaluation in `loop.provisional` and `loop.holdouts`. Its optional v5 tables are
+separate from release evidence. The approval contract below is unchanged.
+
 `loop.daily` dispatches bounded events. `loop.signals`
 reduces them to allowlisted facts or diagnostics. Because a failed tool isn't
 a user correction or held-out comparison, `loop.receipts` keeps aggregate

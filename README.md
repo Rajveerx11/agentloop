@@ -14,6 +14,11 @@ python3 -B -S examples/demo.py
 
 The demo creates a temporary SQLite database, compares two rules, blocks the harmful one, simulates approval and rolls back. It makes no model calls and installs no hooks.
 
+For the daily learning path, `python3 -B -S examples/phase4.py` runs real local checks
+and feeds their outcomes to a launcher installed under a temporary home. It does
+not touch client settings. [Phase 4 results and limitations](PHASE4_REPORT.md)
+distinguish offline fixture checks from real paired agent evaluations.
+
 ## How it works
 
 1. **Capture** limited signals from supported tools and recurring feedback. No model training.
