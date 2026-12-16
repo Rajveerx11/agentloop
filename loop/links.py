@@ -67,7 +67,7 @@ def advance(db: sqlite3.Connection, project: str, source: str, session: str, dir
                 WHERE f.seq=? AND p.seq=? AND p.recovery=1''',
                        (project, pending[2], pending[3], pending[0], seq))
     elif name == 'UserPromptSubmit' and pending and task and not pending[2]:
-        if db.execute('SELECT 1 FROM work WHERE project=? AND task_id=? AND trigger=?',
+        if db.execute("SELECT 1 FROM work WHERE project=? AND task_id=? AND trigger=? AND status='user-correction'",
                       (project, task, TOPICS[pending[1]])).fetchone():
             db.execute('UPDATE hook_pending SET task_id=? WHERE session_key=?', (task, scope))
             return

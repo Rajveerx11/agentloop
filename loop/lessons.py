@@ -87,18 +87,19 @@ def show(db: sqlite3.Connection, key: Key) -> dict:
     return dict(**tip._asdict(), supported=supported and len(evidence) == len(frozen), evidence=evidence)
 
 
-def mine(db: sqlite3.Connection, project: str) -> list[dict]:
+def mine(db: sqlite3.Connection, project: str, *, only_trigger: str | None = None) -> list[dict]:
     groups: dict[str, list[str]] = {}
-    for rule, task in db.execute('''SELECT DISTINCT correction,task_id FROM events
-                                    WHERE project=? ORDER BY correction,task_id''', (project,)):
-        groups.setdefault(rule, []).append(task)
+    if only_trigger is None:
+        for rule, task in db.execute('''SELECT DISTINCT correction,task_id FROM events
+                                        WHERE project=? ORDER BY correction,task_id''', (project,)):
+            groups.setdefault(rule, []).append(task)
     candidates = []
     for rule, tasks in groups.items():
         tip = template(db, rule)
         if len(tasks) < 2 or not tip:
             continue
         candidates.append((rule, tip, json.dumps(tasks), len(tasks)))
-    for trigger, (evidence, size) in derive(db, project).items():
+    for trigger, (evidence, size) in derive(db, project, only_trigger).items():
         candidates.append((PREFIX + trigger, Tip(*render(trigger, evidence)), evidence, size))
     result = []
     for rule, tip, evidence, size in candidates:

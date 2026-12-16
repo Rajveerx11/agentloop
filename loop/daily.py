@@ -9,7 +9,7 @@ import sys
 
 from .attribution import TOOLS, key, normalized, resolve, scope
 from .contracts import ImportProblem, ROOT, _unique_keys
-from .feedback import classify
+from .feedback import Fact, classify
 from .lessons import mine
 from .links import advance, digest
 from .receipts import EVENTS, SOURCES, add_check, prepare, record, status
@@ -26,19 +26,30 @@ def _invalid_number(value: str):
     raise ValueError('invalid JSON number')
 
 
-def remember(db, project, source, session, values) -> str | None:
+def remember(db: sqlite3.Connection, project: str, source: str, session: str, values: Fact) -> str | None:
     trigger, edge, obj, effect = values
     task = 'feedback-' + digest(project, source, session, trigger, edge, obj)[:32]
     # A correction is not a graded task. Never infer success, time or token counts.
+    state = 'user-correction'
     existing = db.execute('SELECT effect FROM corrections WHERE project=? AND task_id=?', (project, task)).fetchone()
     if existing:
-        if existing[0] != effect:
-            raise ValueError('conflicting correction')
-        return None
+        if existing[0] == effect:
+            return None
+        # Preserve the original immutable evidence. The opposing effect vetoes
+        # this operand in derive/show; it can never count as independent support.
+        state = 'feedback-conflict'
+        task = 'conflict-' + digest(task, effect)[:32]
+        if db.execute('SELECT 1 FROM work WHERE project=? AND task_id=? AND status=?',
+                      (project, task, state)).fetchone():
+            return None
+    if db.execute('''SELECT 1 FROM reserved WHERE project=? AND task_id=?
+                     UNION ALL SELECT 1 FROM dispatch WHERE project=? AND task_id=?
+                     UNION ALL SELECT 1 FROM events WHERE project=? AND task_id=?''', (project, task) * 3).fetchone():
+        raise ValueError('reserved task')
     db.execute('INSERT INTO work(project, task_id, source, trigger, outcome, status, bytes, ms) '
-               'VALUES (?,?,?,?,?,?,0,0)', (project, task, source, trigger, 'not_run', 'user-correction'))
+               'VALUES (?,?,?,?,?,?,0,0)', (project, task, source, trigger, 'not_run', state))
     db.execute('INSERT INTO corrections VALUES (?,?,?,?,?)', (project, task, edge, obj, effect))
-    mine(db, project)
+    mine(db, project, only_trigger=trigger)
     return task
 
 

@@ -88,11 +88,12 @@ def render(trigger: str, evidence: str) -> tuple[str, str, str]:
     return trigger, '; '.join(actions) + '.', 'Test ' + ' and '.join(checks) + ' against a control.'
 
 
-def derive(db: sqlite3.Connection, project: str) -> dict[str, tuple[str, int]]:
+def derive(db: sqlite3.Connection, project: str, only_trigger: str | None = None) -> dict[str, tuple[str, int]]:
     groups = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     for trigger, edge, obj, effect, task in db.execute('''
             SELECT trigger,edge,object,effect,task_id FROM work JOIN corrections USING(project,task_id)
-            WHERE project=? ORDER BY trigger,edge,object,effect,task_id''', (project,)):
+            WHERE project=? AND rule IS NULL AND (? IS NULL OR trigger=?)
+            ORDER BY trigger,edge,object,effect,task_id''', (project, only_trigger, only_trigger)):
         groups[trigger][edge, obj][effect].append(task)
     result = {}
     for trigger, cases in groups.items():
